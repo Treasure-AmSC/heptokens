@@ -87,7 +87,8 @@ def preprocess_batch(
         zeros = np.zeros((csts_np.shape[:-1] + (feat_diff,)), dtype=csts_np.dtype)
         csts_np = np.concatenate((csts_np, zeros), axis=-1)
 
-    csts_np[mask_np] = cst_fn.transform(csts_np[mask_np])
+    if mask_np.any():
+        csts_np[mask_np] = cst_fn.transform(csts_np[mask_np])
 
     if feat_diff > 0:
         csts_np = csts_np[..., :-feat_diff]
