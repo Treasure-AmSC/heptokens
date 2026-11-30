@@ -85,6 +85,10 @@ class BaseMapModule(LightningDataModule, ABC):
     def train_dataloader(self) -> DataLoader:
         return self._get_dataloader(self.train_set, shuffle=True, drop_last=True)
 
+    def preprocessing_dataloader(self) -> DataLoader:
+        """Read the training split for fitting, including its last partial batch."""
+        return self._get_dataloader(self.train_set, shuffle=False, drop_last=False)
+
     def val_dataloader(self) -> DataLoader:
         return self._get_dataloader(self.valid_set, shuffle=False, drop_last=False)
 
