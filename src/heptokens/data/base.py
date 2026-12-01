@@ -1,6 +1,7 @@
 """Generic Lightning DataModule base for all map-style datasets."""
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from functools import partial
 
 import torch
@@ -8,6 +9,22 @@ from lightning import LightningDataModule
 from torch.utils.data import DataLoader, Dataset
 
 from heptokens.data.collation import collate_and_transform
+
+
+@dataclass(frozen=True)
+class BatchLayout:
+    """Where a module's batches hold each tensor, and the names of their feature columns.
+
+    Consumers such as ``heptokens-fit-preprocessors`` read this instead of inspecting the
+    datamodule config, so a new datamodule only has to describe its own batches.
+    ``None`` feature names mean the columns are unnamed (only integer indices resolve).
+    """
+
+    cst_key: str = "csts"
+    mask_key: str = "mask"
+    obj_key: str = "jets"
+    cst_features: list[str] | None = None
+    obj_features: list[str] | None = None
 
 
 class BaseMapModule(LightningDataModule, ABC):
@@ -59,6 +76,10 @@ class BaseMapModule(LightningDataModule, ABC):
 
     def get_n_classes(self) -> int | None:
         return self.n_classes
+
+    def batch_layout(self) -> BatchLayout:
+        """Describe the batches this module yields. Valid after ``setup``."""
+        return BatchLayout()
 
     def _get_dataloader(self, dataset: Dataset, shuffle: bool, drop_last: bool) -> DataLoader:
         collate_fn = None

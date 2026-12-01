@@ -61,16 +61,16 @@ def test_fit_collection(config, tmp_path, streaming):
     train = np.random.default_rng(42).permutation(6)[:3]
     for collection, offset in [("electrons", 0), ("muons", 100)]:
         out = tmp_path / "fits" / collection
-        metadata = json.loads((out / "log_standard.json").read_text())
+        metadata = json.loads((out / "cst_log_standard.json").read_text())
         assert metadata == {
             "collection": collection,
             "mode": "log_standard",
             "feature_names": ["eta", "pt"],
-            "log_features": ["pt"],
+            "log_feature_indices": [1],
             "fit_split": "train",
-            "n_objects_fit": 3,
+            "n_fit": 3,
         }
-        scaler = joblib.load(out / "log_standard.joblib")
+        scaler = joblib.load(out / "cst_log_standard.joblib")
         expected = np.column_stack([train + offset, np.log1p(10 * (train + 1))])
         np.testing.assert_allclose(scaler.final_transformer.mean_, expected.mean(axis=0))
 
@@ -79,8 +79,23 @@ def test_default_outputs(config, tmp_path):
     fit_preprocessors(config, OmegaConf.create({"cst_modes": ["standard"]}))
     assert {p.name for p in (tmp_path / "fits").iterdir()} == {
         "cst_standard.joblib",
+        "cst_standard.json",
         "preprocessor_config.yaml",
     }
+
+
+def test_collection_with_jets(config, tmp_path):
+    opts = {"collection": "electrons", "cst_modes": ["standard"], "fit_jets": True}
+    fit_preprocessors(config, OmegaConf.create({**opts, "jet_modes": ["standard"]}))
+    out = tmp_path / "fits" / "electrons"
+    metadata = json.loads((out / "jet_standard.json").read_text())
+    assert metadata["feature_names"] == ["id"]
+    assert metadata["n_fit"] == 3
+
+
+def test_invalid_collection_name(config):
+    with pytest.raises(ValueError, match="single directory name"):
+        fit_preprocessors(config, OmegaConf.create({"collection": "a/b"}))
 
 
 def test_no_valid_training_objects(config):

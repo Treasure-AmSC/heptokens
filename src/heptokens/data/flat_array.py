@@ -31,7 +31,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset, Subset
 
-from heptokens.data.base import BaseMapModule
+from heptokens.data.base import BaseMapModule, BatchLayout
 
 log = logging.getLogger(__name__)
 
@@ -151,3 +151,6 @@ class FlatArrayModule(BaseMapModule):
         if not hasattr(self, "train_set"):
             self.setup()
         return self.train_set[0][self.input_key]
+
+    def batch_layout(self) -> BatchLayout:
+        return BatchLayout(cst_key=self.input_key)

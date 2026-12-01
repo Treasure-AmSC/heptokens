@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `heptokens-fit-preprocessors` takes a `preprocessing.collection` option that writes outputs
+  under `output_dir/<collection>/`, so each object collection (e.g. electrons, muons) can have
+  its own scalers.
+- Every fitted scaler is saved with a `<prefix>_<mode>.json` record of its feature names,
+  log-scaled feature indices and number of fitted samples.
+- `BaseMapModule.batch_layout()` returns a `BatchLayout` (batch keys and feature names).
+  `heptokens-fit-preprocessors` uses it instead of reading datamodule config keys, so custom
+  output keys (`output_cst_key`, `output_mask_key`, ...) and nested `dataset:` configs work.
+- `BaseMapModule.preprocessing_dataloader()`: the training split without shuffling or dropping
+  the last partial batch.
+
+### Changed
+
+- `heptokens-fit-preprocessors` now fits on raw inputs (the datamodule `transforms` are
+  disabled) and uses the whole training split, including its last partial batch.
+
 ## 0.2.0
 
 ### Breaking
