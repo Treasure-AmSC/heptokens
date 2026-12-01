@@ -27,9 +27,20 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset, IterableDataset, Subset
 
-from heptokens.data.base import BaseMapModule
+from heptokens.data.base import BaseMapModule, BatchLayout
 
 log = logging.getLogger(__name__)
+
+
+def _structured_layout(dataset) -> BatchLayout:
+    """Batch layout shared by the map and iterable structured-array datasets."""
+    return BatchLayout(
+        cst_key=dataset.output_cst_key,
+        mask_key=dataset.output_mask_key,
+        obj_key=dataset.output_obj_key,
+        cst_features=list(dataset.set_features),
+        obj_features=list(dataset.obj_features),
+    )
 
 
 class StructuredArrayHDF5Dataset(Dataset):
@@ -79,6 +90,8 @@ class StructuredArrayHDF5Dataset(Dataset):
         output_positions_key: str = "positions",
     ) -> None:
         super().__init__()
+        self.obj_features = obj_features
+        self.set_features = set_features
         self.output_obj_key = output_obj_key
         self.output_cst_key = output_cst_key
         self.output_mask_key = output_mask_key
@@ -485,6 +498,9 @@ class StructuredArrayModule(BaseMapModule):
             self.setup()
         return self.train_set[0]["csts"].clone()
 
+    def batch_layout(self) -> BatchLayout:
+        return _structured_layout(self.train_set.dataset)
+
 
 class StructuredArrayIterableModule(BaseMapModule):
     """Lightning DataModule wrapping an iterable dataset with fraction-based splits.
@@ -556,3 +572,6 @@ class StructuredArrayIterableModule(BaseMapModule):
         if not hasattr(self, "train_set"):
             self.setup()
         return next(iter(self.train_set))["csts"]
+
+    def batch_layout(self) -> BatchLayout:
+        return _structured_layout(self.train_set)

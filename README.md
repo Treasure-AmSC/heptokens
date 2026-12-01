@@ -103,7 +103,7 @@ heptokens-fit-preprocessors -cd /path/to/my_configs \
   datamodule.preprocessing.cst_modes=[quantile,log_quantile]
 ```
 
-This saves `resources/cst_<mode>.joblib` (and `resources/jet_<mode>.joblib` when `fit_jets=true`) and writes `resources/preprocessor_config.yaml` with the file paths. Then add them to your datamodule config:
+This saves `resources/cst_<mode>.joblib` (and `resources/jet_<mode>.joblib` when `fit_jets=true`), each with a `.json` record of the fitted columns, and writes `resources/preprocessor_config.yaml` with the file paths. Then add them to your datamodule config:
 
 ```yaml
 # append to my_configs/datamodule/my_jets.yaml
@@ -248,6 +248,9 @@ Top-level keys (set on the CLI or in your own `fit_preprocessors.yaml`):
 | `jet_log_feature_indices` | — | Same for jet features (names resolved via `obj_features`) |
 | `n_quantiles` | `500` | Number of quantiles for `QuantileTransformer` |
 | `log_offset` | `1.0` | Offset in `log(x + offset)` |
+| `collection` | — | Write outputs under `output_dir/<collection>/`, e.g. to fit electrons and muons separately |
+
+Scalers are fitted on raw (untransformed) valid objects from the whole training split. Each `<prefix>_<mode>.joblib` gets a `<prefix>_<mode>.json` record of the fitted feature names, log-scaled feature indices and sample count. The datamodule tells the command which batch keys and feature names to use through `batch_layout()`; a new datamodule overrides it to describe its own batches.
 
 ### Output layout
 

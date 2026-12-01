@@ -45,113 +45,108 @@ def fit_preprocessors(cfg: DictConfig, preprocessing: DictConfig) -> None:
     cst_log_feature_indices = OmegaConf.select(p, "cst_log_feature_indices", default=None)
     jet_log_feature_indices = OmegaConf.select(p, "jet_log_feature_indices", default=None)
 
-    dm_cfg = cfg.datamodule
-    dataset = dm_cfg.get("dataset", {})
-    cst_features = dataset.get("set_features", dm_cfg.get("set_features"))
-    jet_features = dataset.get("obj_features", dm_cfg.get("obj_features"))
-    collection = p.get("collection")
-    cst_key, mask_key = "csts", "mask"
-    feature_paths = None
+    collection = OmegaConf.select(p, "collection", default=None)
     if collection is not None:
-        if not isinstance(collection, str) or not collection or collection in (".", ".."):
-            raise ValueError("collection must be a nonempty directory name")
-        if Path(collection).name != collection:
-            raise ValueError("collection must be a single directory name")
-        if fit_jets:
-            raise ValueError("Set fit_jets=false to fit one collection")
-        if not cst_features and dm_cfg.get("feature_paths"):
-            feature_paths = list(dm_cfg.feature_paths)
-            cst_features = [Path(path).name for path in feature_paths]
-            if len(set(cst_features)) != len(cst_features):
-                cst_features = feature_paths
-        if not cst_features:
-            raise ValueError("Collection fitting requires ordered set_features or feature_paths")
-        cst_key = dataset.get("output_cst_key", dm_cfg.get("input_key", "csts"))
-        mask_key = dataset.get("output_mask_key", dm_cfg.get("mask_key", "mask"))
+        if Path(collection).name != collection or collection in ("", ".", ".."):
+            raise ValueError(f"collection must be a single directory name, got {collection!r}")
         output_dir = output_dir / collection
 
     log.info("Instantiating the data module")
-    # A training transform can load the very scaler we are about to fit.
-    overrides = {"transforms": None} if collection and "transforms" in dm_cfg else {}
-    datamodule = hydra.utils.instantiate(dm_cfg, **overrides)
+    # Fit on raw inputs: the training transforms may load the very scalers being fitted.
+    datamodule = hydra.utils.instantiate(cfg.datamodule, transforms=None)
     datamodule.setup("fit")
+    layout = datamodule.batch_layout()
 
     log.info("Collecting training data")
     cst_batches, jet_batches = [], []
-    loader = datamodule.preprocessing_dataloader() if collection else datamodule.train_dataloader()
-    for batch in islice(loader, cfg.max_batches or None):
-        csts = batch[cst_key]
-        mask = batch[mask_key].bool()
-        cst_batches.append(csts[mask].numpy())
-        if fit_jets and "jets" in batch:
-            jet_batches.append(batch["jets"].numpy())
+    for batch in islice(datamodule.preprocessing_dataloader(), cfg.max_batches or None):
+        mask = batch[layout.mask_key].bool()
+        cst_batches.append(batch[layout.cst_key][mask].numpy())
+        if fit_jets and layout.obj_key in batch:
+            jet_batches.append(batch[layout.obj_key].numpy())
 
     if not any(len(batch) for batch in cst_batches):
         raise ValueError("No valid objects in the training batches used for fitting")
-    cst_array = np.concatenate(cst_batches, axis=0)
-    if collection and len(cst_features) != cst_array.shape[1]:
-        raise ValueError("The number of feature names does not match the number of input columns")
-    log.info(f"Collected {len(cst_array)} constituent samples, {cst_array.shape[1]} features")
-
-    saved_files: dict[str, str] = {}
-
-    cst_log_indices = _resolve_indices(cst_log_feature_indices, cst_features, "cst")
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    for mode in cst_modes:
-        if mode in ("log_quantile", "log_standard") and not cst_log_indices:
-            log.warning(f"Skipping cst mode '{mode}': cst_log_feature_indices not set")
+    fit = dict(
+        output_dir=output_dir,
+        collection=collection,
+        n_quantiles=n_quantiles,
+        log_offset=log_offset,
+    )
+    saved_files = _fit_and_save(
+        "cst",
+        np.concatenate(cst_batches),
+        modes=cst_modes,
+        log_feature_indices=cst_log_feature_indices,
+        feature_names=layout.cst_features,
+        **fit,
+    )
+    if jet_batches:
+        saved_files |= _fit_and_save(
+            "jet",
+            np.concatenate(jet_batches),
+            modes=jet_modes,
+            log_feature_indices=jet_log_feature_indices,
+            feature_names=layout.obj_features,
+            **fit,
+        )
+
+    _write_config_snippet(output_dir, saved_files)
+
+
+def _fit_and_save(
+    prefix: str,
+    array: np.ndarray,
+    modes: list[str],
+    log_feature_indices: list | None,
+    feature_names: list[str] | None,
+    *,
+    output_dir: Path,
+    collection: str | None,
+    n_quantiles: int,
+    log_offset: float,
+) -> dict[str, str]:
+    """Fit one scaler per mode on ``array`` and save it with a JSON record of its columns.
+
+    Returns ``{"<prefix>_<mode>": resolved path}`` for each saved scaler.
+    """
+    log.info(f"Collected {len(array)} {prefix} samples, {array.shape[1]} features")
+    if feature_names is not None and len(feature_names) != array.shape[1]:
+        raise ValueError(
+            f"{prefix}: {len(feature_names)} feature names for {array.shape[1]} input columns"
+        )
+    log_indices = _resolve_indices(log_feature_indices, feature_names, prefix)
+
+    saved: dict[str, str] = {}
+    for mode in modes:
+        is_log = mode.startswith("log_")
+        if is_log and not log_indices:
+            log.warning(f"Skipping {prefix} mode '{mode}': {prefix}_log_feature_indices not set")
             continue
         transformer = create_preprocessing_transformer(
             mode=mode,
-            log_feature_indices=cst_log_indices,
+            log_feature_indices=log_indices,
             n_quantiles=n_quantiles,
             log_offset=log_offset,
-            n_features=cst_array.shape[1],
+            n_features=array.shape[1],
         )
-        transformer.fit(cst_array)
-        path = output_dir / (f"{mode}.joblib" if collection else f"cst_{mode}.joblib")
+        transformer.fit(array)
+        path = output_dir / f"{prefix}_{mode}.joblib"
         joblib.dump(transformer, path)
-        if collection:
-            metadata = {
-                "collection": collection,
-                "mode": mode,
-                "feature_names": list(cst_features),
-                "log_features": (
-                    [cst_features[i] for i in cst_log_indices] if mode.startswith("log_") else []
-                ),
-                "fit_split": "train",
-                "n_objects_fit": len(cst_array),
-            }
-            if feature_paths is not None:
-                metadata["feature_paths"] = feature_paths
-            path.with_suffix(".json").write_text(json.dumps(metadata, indent=2) + "\n")
-        saved_files[f"cst_{mode}"] = str(path.resolve())
+        metadata = {
+            "collection": collection,
+            "mode": mode,
+            "feature_names": feature_names,
+            "log_feature_indices": log_indices if is_log else [],
+            "fit_split": "train",
+            "n_fit": len(array),
+        }
+        path.with_suffix(".json").write_text(json.dumps(metadata, indent=2) + "\n")
+        saved[f"{prefix}_{mode}"] = str(path.resolve())
         log.info(f"Saved {path}")
-
-    if jet_batches:
-        jet_array = np.concatenate(jet_batches, axis=0)
-        log.info(f"Collected {len(jet_array)} jet samples, {jet_array.shape[1]} features")
-        jet_log_indices = _resolve_indices(jet_log_feature_indices, jet_features, "jet")
-
-        for mode in jet_modes:
-            if mode in ("log_quantile", "log_standard") and not jet_log_indices:
-                log.warning(f"Skipping jet mode '{mode}': jet_log_feature_indices not set")
-                continue
-            transformer = create_preprocessing_transformer(
-                mode=mode,
-                log_feature_indices=jet_log_indices,
-                n_quantiles=n_quantiles,
-                log_offset=log_offset,
-                n_features=jet_array.shape[1],
-            )
-            transformer.fit(jet_array)
-            path = output_dir / f"jet_{mode}.joblib"
-            joblib.dump(transformer, path)
-            saved_files[f"jet_{mode}"] = str(path.resolve())
-            log.info(f"Saved {path}")
-
-    _write_config_snippet(output_dir, saved_files)
+    return saved
 
 
 def _write_config_snippet(output_dir: Path, saved_files: dict[str, str]) -> None:
@@ -190,16 +185,17 @@ or override on the CLI with datamodule.preprocessing.<key>=<value>):
   log_offset=1.0                  Offset applied before log transform
   cst_log_feature_indices=[]      Constituent feature indices to log-transform
   jet_log_feature_indices=[]      Jet feature indices to log-transform
-  collection=electrons            Label the output for one collection selected by the datamodule
+  collection=electrons            Write outputs to output_dir/<collection>/ (default: unset)
 
-Outputs (written to output_dir/):
+Scalers are fitted on raw (untransformed), valid objects from the whole training split,
+including its last partial batch. The datamodule reports which batch keys and feature
+names to use (BaseMapModule.batch_layout).
+
+Outputs (written to output_dir/, or output_dir/<collection>/):
   cst_<mode>.joblib           Fitted constituent scaler
-  jet_<mode>.joblib           Fitted jet scaler (if fit_jets=true)
+  cst_<mode>.json             Record of the fitted columns, log features and sample count
+  jet_<mode>.joblib/.json     Fitted jet scaler and record (if fit_jets=true)
   preprocessor_config.yaml    Config snippet with resolved paths
-
-With collection set, fit on raw, valid objects from the training split. The datamodule
-selects the input fields and their order. Files go under output_dir/<collection>/,
-with a <mode>.joblib scaler and a <mode>.json record of the fitted columns.
 
 Hydra options:
   --cfg job                   Print the composed config without running
