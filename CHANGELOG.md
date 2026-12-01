@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Skip scaling when a batch contains no valid objects. This lets tokenisation continue
+  when, for example, every event in a batch has zero electrons.
+
 ## 0.2.0
 
 ### Breaking
