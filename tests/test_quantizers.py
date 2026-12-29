@@ -139,3 +139,31 @@ def test_a_custom_quantizer_trains_tokenizes_and_traces_without_touching_litvqva
 
     modules = build_inference_modules(model)
     assert torch.equal(modules["index_encoder"](batch["csts"], valid), indices)
+
+
+def test_residual_vq_training_ignores_padding():
+    torch.manual_seed(0)
+    padded = ResidualVQQuantizer(dim=D, codebook_size=8, num_quantizers=2).train()
+    dense = ResidualVQQuantizer(dim=D, codebook_size=8, num_quantizers=2).train()
+    dense.load_state_dict(padded.state_dict())
+    z_e = torch.randn(B, T, D)
+    mask = torch.zeros(B, T, dtype=torch.bool)
+    mask[:, 0] = True
+    z_e[~mask] = 0.0
+
+    z_q, indices, loss = padded(z_e, mask=mask)
+    z_q_dense, indices_dense, loss_dense = dense(z_e[mask])
+
+    assert torch.equal(z_q[mask], z_q_dense) and torch.equal(indices[mask], indices_dense)
+    assert torch.equal(loss, loss_dense)
+    assert (z_q[~mask] == 0).all()
+    for name, value in padded.state_dict().items():
+        assert torch.equal(value, dense.state_dict()[name]), name
+
+
+def test_residual_vq_accepts_a_fully_padded_batch():
+    quantizer = ResidualVQQuantizer(dim=D, codebook_size=8, num_quantizers=2).train()
+    before = {k: v.clone() for k, v in quantizer.state_dict().items()}
+    _, _, loss = quantizer(torch.zeros(B, T, D), mask=torch.zeros(B, T, dtype=torch.bool))
+    assert loss == 0
+    assert all(torch.equal(v, before[k]) for k, v in quantizer.state_dict().items())

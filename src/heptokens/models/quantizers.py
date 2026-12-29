@@ -194,6 +194,8 @@ class ResidualVQQuantizer(Quantizer):
         )
 
     def forward(self, z_e: torch.Tensor, mask: torch.Tensor | None = None):
+        if mask is not None and mask.shape == z_e.shape[:-1] and not mask.all():
+            return self._forward_valid(z_e, mask.bool())
         z_q = torch.zeros_like(z_e)
         residual = z_e
         indices, losses = [], []
@@ -204,6 +206,19 @@ class ResidualVQQuantizer(Quantizer):
             indices.append(layer_indices)
             losses.append(loss)
         return z_q, torch.stack(indices, dim=-1), torch.stack(losses).mean()
+
+    def _forward_valid(self, z_e: torch.Tensor, valid: torch.Tensor):
+        """Quantize valid positions only, so padding enters neither the EMA codebook updates
+        nor the commitment loss. Padded positions get a zero latent and index 0."""
+        indices = torch.zeros(
+            (*valid.shape, self.num_quantizers), dtype=torch.long, device=z_e.device
+        )
+        if not valid.any():
+            return torch.zeros_like(z_e), indices, z_e.sum() * 0.0
+        z_q_valid, indices[valid], loss = self.forward(z_e[valid])
+        z_q = z_q_valid.new_zeros(z_e.shape)
+        z_q[valid] = z_q_valid
+        return z_q, indices, loss
 
     def codebooks(self) -> torch.Tensor:
         return torch.stack([layer.codebook for layer in self.layers])

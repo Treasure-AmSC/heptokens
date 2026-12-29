@@ -6,6 +6,9 @@
 
 - Skip scaling when a batch contains no valid objects. This lets tokenisation continue
   when, for example, every event in a batch has zero electrons.
+- `ResidualVQQuantizer` quantizes valid positions only. Padding no longer enters the EMA
+  codebook updates or dilutes the commitment loss, so training on padded data changes.
+  Tokens from existing checkpoints do not.
 
 ## 0.2.0
 
