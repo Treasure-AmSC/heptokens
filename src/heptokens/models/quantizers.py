@@ -194,6 +194,11 @@ class ResidualVQQuantizer(Quantizer):
         )
 
     def forward(self, z_e: torch.Tensor, mask: torch.Tensor | None = None):
+        # If some slots are empty padding, quantize only the real ones. We skip this when the
+        # mask does not match z_e, e.g. when the encoder gives one vector for a whole event.
+        if mask is not None and mask.shape == z_e.shape[:-1] and not mask.all():
+            return self._forward_valid(z_e, mask.bool())
+
         z_q = torch.zeros_like(z_e)
         residual = z_e
         indices, losses = [], []
@@ -204,6 +209,55 @@ class ResidualVQQuantizer(Quantizer):
             indices.append(layer_indices)
             losses.append(loss)
         return z_q, torch.stack(indices, dim=-1), torch.stack(losses).mean()
+
+    def _forward_valid(self, z_e: torch.Tensor, valid: torch.Tensor):
+        """Quantize the real elements only, and leave the empty (padded) slots out.
+
+        Why this is needed
+        ------------------
+        Events have different numbers of elements, but a batch must be rectangular. So each
+        event is filled up with empty slots, and ``valid`` says which slots are real:
+
+            event with 2 elements, 5 slots:   [e1, e2, 0, 0, 0]
+            valid:                            [ T,  T, F, F, F]
+
+        During training, each quantizer layer moves its codebook entries towards the vectors it
+        sees (an exponential moving average, EMA) and averages the commitment loss over them.
+        If it saw the padding too, one codebook entry would mostly describe empty slots, and
+        the loss would be too small.
+
+        Shapes: B = events, N = slots per event, dim = latent size,
+                Q = ``num_quantizers``, n_valid = number of real elements in the batch.
+
+        Args:
+            z_e: Encoder output, shape ``[B, N, dim]``.
+            valid: True for real elements, shape ``[B, N]``.
+
+        Returns:
+            ``z_q [B, N, dim]`` (zero in empty slots), ``indices [B, N, Q]`` (zero in empty
+            slots; LitVqVae then changes those to -1) and the commitment loss.
+        """
+        # Start with code 0 everywhere. The real elements are filled in below.
+        indices = torch.zeros(
+            (*valid.shape, self.num_quantizers), dtype=torch.long, device=z_e.device
+        )
+
+        # A batch can be completely empty, e.g. no electron in any event. Then the loss is zero.
+        # Writing it as z_e.sum() * 0.0 keeps it connected to the encoder, so that the backward
+        # pass still works.
+        if not valid.any():
+            return torch.zeros_like(z_e), indices, z_e.sum() * 0.0
+
+        # z_e[valid] picks out the real elements: [B, N, dim] -> [n_valid, dim]. We call
+        # forward() again without a mask, so this time it takes the normal path.
+        # indices[valid] = ... writes the codes straight back into the right slots.
+        z_q_valid, indices[valid], loss = self.forward(z_e[valid])
+
+        # Put the quantized vectors back in their slots.
+        z_q = z_q_valid.new_zeros(z_e.shape)
+        z_q[valid] = z_q_valid
+
+        return z_q, indices, loss
 
     def codebooks(self) -> torch.Tensor:
         return torch.stack([layer.codebook for layer in self.layers])

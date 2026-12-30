@@ -139,3 +139,49 @@ def test_a_custom_quantizer_trains_tokenizes_and_traces_without_touching_litvqva
 
     modules = build_inference_modules(model)
     assert torch.equal(modules["index_encoder"](batch["csts"], valid), indices)
+
+
+def test_residual_vq_training_ignores_padding():
+    """Empty slots must change neither the result nor the codebooks.
+
+    We give two identical quantizers the same real elements: one gets them with padding around
+    them, the other gets them alone. Everything must come out exactly equal.
+    """
+    # Two quantizers with the same starting codebooks, in training mode so that they update.
+    torch.manual_seed(0)
+    padded = ResidualVQQuantizer(dim=D, codebook_size=8, num_quantizers=2).train()
+    dense = ResidualVQQuantizer(dim=D, codebook_size=8, num_quantizers=2).train()
+    dense.load_state_dict(padded.state_dict())
+
+    # Only the first slot of each event is real. The others are zero.
+    z_e = torch.randn(B, T, D)
+    mask = torch.zeros(B, T, dtype=torch.bool)
+    mask[:, 0] = True
+    z_e[~mask] = 0.0
+
+    z_q, indices, loss = padded(z_e, mask=mask)
+    z_q_dense, indices_dense, loss_dense = dense(z_e[mask])
+
+    # Same vectors, same codes, same loss for the real elements ...
+    assert torch.equal(z_q[mask], z_q_dense) and torch.equal(indices[mask], indices_dense)
+    assert torch.equal(loss, loss_dense)
+
+    # ... zeros in the empty slots ...
+    assert (z_q[~mask] == 0).all()
+
+    # ... and the same codebooks after the update. The name shows which one failed.
+    for name, value in padded.state_dict().items():
+        assert torch.equal(value, dense.state_dict()[name]), name
+
+
+def test_residual_vq_accepts_a_fully_padded_batch():
+    """A batch without any real element must not crash, and must not change the codebooks."""
+    quantizer = ResidualVQQuantizer(dim=D, codebook_size=8, num_quantizers=2).train()
+
+    # Copy the codebooks before the call. Without clone(), "before" would change along with them.
+    before = {k: v.clone() for k, v in quantizer.state_dict().items()}
+
+    _, _, loss = quantizer(torch.zeros(B, T, D), mask=torch.zeros(B, T, dtype=torch.bool))
+
+    assert loss == 0
+    assert all(torch.equal(v, before[k]) for k, v in quantizer.state_dict().items())
